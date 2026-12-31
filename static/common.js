@@ -22,7 +22,7 @@ function theme(s) {
   const r = document.documentElement.style;
   r.setProperty('--primary', s.primary); r.setProperty('--dark', s.dark); r.setProperty('--bg', s.background);
 }
-const mapLink = o => `https://www.openstreetmap.org/?mlat=${Number(o.lat)}&mlon=${Number(o.lng)}#map=18/${Number(o.lat)}/${Number(o.lng)}`;
+const mapLink = o => `https://www.google.com/maps?q=${Number(o.lat)},${Number(o.lng)}&t=k&z=18`;
 /* Login screen shared by chef and admin. Calls start(token) when signed in. */
 function login(role, start) {
   const token = store.get(role + 'Token');

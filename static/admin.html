@@ -32,6 +32,11 @@ login('admin', token => {
       img.src = URL.createObjectURL(file);
     });
   }
+  function readGif(file) {
+    if (file.type !== 'image/gif') return Promise.reject(new Error('The intro must be a GIF file'));
+    if (file.size > 3000000) return Promise.reject(new Error('The GIF must be smaller than 3 MB'));
+    return new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(file); });
+  }
   const picture = (name, src) => `<div class="thumb">${src ? `<img src="${esc(src)}" alt="" style="width:100%;height:100%;object-fit:cover">` : '🖼️'}</div>
     <input type="file" accept="image/*" data-file="${name}">${src ? `<label class="check"><input type="checkbox" data-remove="${name}"> Remove picture</label>` : ''}`;
   const field = (label, name, value, type = 'text', extra = '') => `<label>${label}</label><input name="${name}" type="${type}" value="${esc(value)}" ${extra}>`;
@@ -78,8 +83,9 @@ login('admin', token => {
       const texts = [['brand', 'Business name'], ['tagline', 'Line under the name'], ['deliver_label', '"Deliver to" label'], ['address', 'Address shown at top'],
         ['search_placeholder', 'Search box text'], ['hero_kicker', 'Banner small line'], ['hero_title', 'Banner title'], ['hero_text', 'Banner text'], ['hero_button', 'Banner button'],
         ['popular_title', 'Popular section title'], ['view_all', '"View All" text'], ['rewards_title', 'Rewards title'], ['rewards_text', 'Rewards text'], ['rewards_button', 'Rewards button'],
-        ['rewards_message', 'Message when rewards is pressed'], ['nav_home', 'Bottom button: Home'], ['nav_menu', 'Bottom button: Menu'], ['nav_rewards', 'Bottom button: Rewards'], ['nav_profile', 'Bottom button: Profile'], ['currency', 'Currency']];
+        ['rewards_popup', 'Message when rewards is pressed'], ['nav_home', 'Bottom button: Home'], ['nav_menu', 'Bottom button: Menu'], ['nav_rewards', 'Bottom button: Rewards'], ['nav_profile', 'Bottom button: Profile'], ['currency', 'Currency']];
       return `<form class="panel" data-path="/api/settings">
+        <label>Intro GIF (shown when the site opens, up to 3 MB)</label>${picture('splash', s.splash)}
         <label>Logo (replaces the name)</label>${picture('logo', s.logo)}
         <label>Banner picture</label>${picture('hero_image', s.hero_image)}
         ${field('Main colour', 'primary', s.primary, 'color')}${field('Dark colour', 'dark', s.dark, 'color')}${field('Background colour', 'background', s.background, 'color')}
@@ -131,7 +137,9 @@ login('admin', token => {
       for (const input of f.querySelectorAll('[data-file]')) {
         const name = input.dataset.file, remove = f.querySelector(`[data-remove="${name}"]`)?.checked;
         const current = input.previousElementSibling.querySelector('img')?.getAttribute('src') || '';
-        const value = input.files[0] ? await shrink(input.files[0]) : remove ? '' : current;
+        const file = input.files[0];
+        // a GIF is sent as it is, because shrinking it would stop the animation
+        const value = !file ? (remove ? '' : current) : name === 'splash' ? await readGif(file) : await shrink(file);
         if (f.dataset.path === '/api/category') { if (value) body.image = value; }
         else body[name] = value;
       }

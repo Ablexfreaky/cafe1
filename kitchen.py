@@ -43,6 +43,8 @@ DEFAULT_SETTINGS = {
     "hero_text": "Delicious, nutritious meals made with natural ingredients.",
     "hero_button": "Order Now",
     "hero_image": "",
+    "splash": "",
+    "rewards_popup": "Order first and get bonus",
     "popular_title": "Popular Now",
     "view_all": "View All",
     "rewards_title": "Rewards",
@@ -220,10 +222,12 @@ def save_image(con, value):
         ext = "jpg"
     elif raw[:8] == b"\x89PNG\r\n\x1a\n":
         ext = "png"
+    elif raw[:6] in (b"GIF87a", b"GIF89a"):
+        ext = "gif"
     elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         ext = "webp"
     else:
-        raise Bad("Only JPG, PNG or WEBP images")
+        raise Bad("Only JPG, PNG, WEBP or GIF images")
     if len(raw) > 3_000_000:
         raise Bad("Image is too large")
     name = f"{secrets.token_hex(12)}.{ext}"
@@ -240,7 +244,8 @@ def order_json(row):
 
 def menu(con):
     return {
-        "settings": kv_get(con, "settings"),
+        # defaults fill in settings added after the database was created
+        "settings": {**DEFAULT_SETTINGS, **kv_get(con, "settings")},
         "categories": [dict(r) for r in con.execute("SELECT * FROM categories ORDER BY sort,id")],
         "items": [dict(r) for r in con.execute("SELECT * FROM items ORDER BY id")],
     }
@@ -301,7 +306,7 @@ def save_settings(con, body):
     for key, default in DEFAULT_SETTINGS.items():
         if key not in body or key == "pay":
             continue
-        if key in ("logo", "hero_image"):
+        if key in ("logo", "hero_image", "splash"):
             current[key] = save_image(con, body[key])
         elif key == "delivery_fee":
             current[key] = number(body[key], 0, 10000)
@@ -379,7 +384,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise Bad("Not found", 404)
             pages = {"/": "index.html", "/chef": "chef.html", "/admin": "admin.html"}
             types = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
-                     ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+                     ".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
+            if path == "/splash.gif":  # the admin's GIF, or the built-in one
+                with db() as con:
+                    custom = kv_get(con, "settings").get("splash", "")
+                    row = custom and con.execute("SELECT data FROM files WHERE name=?", (Path(custom).name,)).fetchone()
+                    data = bytes(row["data"]) if row else (STATIC / "intro.gif").read_bytes()
+                kind = types[Path(custom).suffix] if row else "image/gif"
+                return self.send(200, data, kind)
             if path.startswith("/uploads/"):
                 name = Path(path).name
                 with db() as con:

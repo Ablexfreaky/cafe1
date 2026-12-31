@@ -7,13 +7,16 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="splash" id="splash"><img src="/splash.gif" alt="Welcome"></div>
 <main class="app" id="app"></main>
 <div id="layer"></div>
+<div id="pop"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="/common.js"></script>
 <script>
 let data, S, category = null, showAll = false, query = '', tab = 'home', timer;
-let cart = store.get('cart', {});
+let cart = store.get('cart', {}), user = store.get('user', '');
+const ordersKey = () => 'orders:' + user.toLowerCase();
 const form = Object.assign({ type: 'pickup', method: '', customer: '', phone: '', address: '', note: '', reference: '' }, store.get('form', {}));
 const money = n => `${Number(n).toLocaleString()} ${esc(S.currency)}`;
 const item = id => data.items.find(i => i.id == id && i.available);
@@ -44,7 +47,7 @@ function render() {
   const brand = S.logo ? `<img src="${esc(S.logo)}" alt="${esc(S.brand)}">` : esc(S.brand);
   $('#app').innerHTML = `
   <div class="top"><div><div class="brand">${brand}</div><div class="tagline">${esc(S.tagline)}</div></div>
-    <button class="round" data-orders aria-label="My orders">🔔</button></div>
+    <button class="round" data-profile aria-label="My profile">🔔</button></div>
   <div class="deliver"><b>📍 ${esc(S.deliver_label)}</b>${esc(form.address || S.address)}</div>
   <input class="search" type="search" placeholder="${esc(S.search_placeholder)}" value="${esc(query)}">
   ${tab === 'home' ? `<section class="hero"><div class="copy"><small>${esc(S.hero_kicker)}</small><h1>${esc(S.hero_title)}</h1>
@@ -59,7 +62,7 @@ function render() {
     <button class="${tab === 'menu' ? 'on' : ''}" data-menu><span>▦</span>${esc(S.nav_menu)}</button>
     <button class="cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button>
     <button data-rewards><span>☆</span>${esc(S.nav_rewards)}</button>
-    <button data-orders><span>👤</span>${esc(S.nav_profile)}</button>
+    <button data-profile><span>👤</span>${esc(S.nav_profile)}</button>
   </nav>`;
   $('.search').oninput = e => { query = e.target.value; $('#list').innerHTML = listing(); };
 }
@@ -112,7 +115,10 @@ function showMap() {
   map?.remove();
   const here = form.lat ? [form.lat, form.lng] : [S.map_lat, S.map_lng];
   map = L.map('map').setView(here, 15);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
+  // satellite pictures, with place and road names on top
+  const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  L.tileLayer(esri + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles © Esri, Maxar, Earthstar Geographics' }).addTo(map);
+  L.tileLayer(esri + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 17 }).addTo(map);
   marker = form.lat ? L.marker(here).addTo(map) : null;
   map.on('click', e => pin(e.latlng.lat, e.latlng.lng));
 }
@@ -129,9 +135,9 @@ async function send(e) {
   try {
     const body = { ...form, cart: Object.entries(cart).filter(([id]) => item(id)).map(([id, qty]) => ({ id: +id, qty })) };
     const { token } = await api('/api/order', body);
-    store.set('orders', [token, ...store.get('orders', [])].slice(0, 10));
+    store.set(ordersKey(), [token, ...store.get(ordersKey(), [])].slice(0, 10));
     cart = {}; store.set('cart', cart); form.reference = ''; store.set('form', form);
-    render(); myOrders();
+    render(); profile();
   } catch (err) { toast(err.message); button.disabled = false; }
 }
 
@@ -144,39 +150,103 @@ function statusText(o) {
   if (o.status === 'ready') return o.type === 'delivery' ? 'Ready, on the way to you' : 'Ready for pickup';
   return o.status === 'done' ? 'Completed' : 'Cancelled, please contact us';
 }
-async function myOrders() {
+async function profile() {
   clearInterval(timer);
-  sheet('<h2>My orders</h2><div id="mine"><p class="note">Loading…</p></div>');
+  sheet(`<div class="profile"><div class="hello">Hello ${esc(user)} 👋</div>
+    <div class="mine"><h2>My orders</h2><div id="mine"><p class="note">Loading…</p></div></div>
+    <button class="btn alt wide" data-signout>Sign out</button></div>`);
   const load = async () => {
-    const orders = await Promise.all(store.get('orders', []).map(t => api('/api/order?token=' + encodeURIComponent(t)).catch(() => null)));
+    const orders = await Promise.all(store.get(ordersKey(), []).map(t => api('/api/order?token=' + encodeURIComponent(t)).catch(() => null)));
     const el = $('#mine'); if (!el) return clearInterval(timer);
     el.innerHTML = orders.filter(Boolean).map(o => `<div class="panel"><div class="row"><b>Order #${o.id}</b><b>${money(o.total)}</b></div>
       <p><span class="tag ${esc(o.status)}">${statusText(o)}</span></p>
       <p class="note">${o.lines.map(l => `${l.qty} × ${esc(l.name)}`).join(', ')}</p>
       <p class="note">${o.paid ? '✅ Payment confirmed' : 'Payment being checked'}</p></div>`).join('') || '<p class="note">No orders yet.</p>';
   };
-  await load(); timer = setInterval(load, 5000);
+  await load(); clearInterval(timer); if ($('#mine')) timer = setInterval(load, 5000);
 }
+
+function popup(message, buttons) {
+  $('#pop').innerHTML = `<div class="popup"><div role="dialog" aria-modal="true"><h2>${esc(message)}</h2>${buttons}</div></div>`;
+}
+
+function signIn() {
+  if (user || $('.signin')) return;
+  const el = document.createElement('div');
+  el.className = 'signin';
+  el.innerHTML = `<form><div class="brand">${esc(S.brand)}</div><h2 style="margin:24px 0 6px">Sign in</h2>
+    <label for="username">Username</label><input id="username" required maxlength="40" autocomplete="username">
+    <button class="btn wide">Sign in</button></form>`;
+  el.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    const name = $('#username').value.trim();
+    if (!name) return toast('Enter a username');
+    user = name; store.set('user', user);
+    // orders placed before sign in existed move to the first user
+    const old = store.get('orders', []);
+    if (old.length) { store.set(ordersKey(), old); store.set('orders', []); }
+    if (!form.customer) form.customer = user;
+    el.remove(); render();
+  };
+  document.body.append(el);
+}
+
+function signOut() {
+  user = ''; cart = {};
+  Object.assign(form, { customer: '', phone: '', address: '', note: '', reference: '', method: '', lat: null, lng: null });
+  store.set('user', ''); store.set('cart', cart); store.set('form', form);
+  $('#pop').innerHTML = ''; close(); tab = 'home'; category = null; query = ''; render(); signIn();
+}
+
+// the chosen food flies into the cart button
+function fly(button) {
+  const photo = button.closest('.food')?.querySelector('.photo'), target = $('.cartbtn');
+  if (!photo || !target) return;
+  const a = photo.getBoundingClientRect(), b = target.getBoundingClientRect();
+  const size = Math.min(a.width, 90), ghost = document.createElement('div');
+  ghost.className = 'fly'; ghost.innerHTML = photo.innerHTML;
+  Object.assign(ghost.style, { left: a.left + (a.width - size) / 2 + 'px', top: a.top + (a.height - size) / 2 + 'px', width: size + 'px', height: size + 'px' });
+  document.body.append(ghost);
+  const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
+  ghost.animate([{ transform: 'none' }, { transform: `translate(${dx * .5}px,${dy * .5 - 90}px) scale(.8)`, offset: .5 },
+    { transform: `translate(${dx}px,${dy}px) scale(.15)`, opacity: .5 }], { duration: 750, easing: 'ease-in' })
+    .onfinish = () => { ghost.remove(); const c = $('.cartbtn'); c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); };
+}
+
+function hideSplash() {
+  const el = $('#splash'); if (!el || el.dataset.hiding) return;
+  el.dataset.hiding = 1; el.classList.add('gone'); setTimeout(() => el.remove(), 500);
+}
+const splashImage = $('#splash img');
+const startSplash = () => setTimeout(hideSplash, 3000);
+splashImage.complete ? startSplash() : splashImage.addEventListener('load', startSplash);
+splashImage.addEventListener('error', hideSplash);
+$('#splash').addEventListener('click', hideSplash);
+setTimeout(hideSplash, 8000);
 
 document.addEventListener('click', e => {
   const t = e.target.closest('button'); if (!t) return;
+  t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop');
   const d = t.dataset, inCart = !!t.closest('.sheet');
   if ('add' in d || 'less' in d) {
     const id = d.add ?? d.less;
     cart[id] = Math.min(50, (cart[id] || 0) + ('add' in d ? 1 : -1));
     if (cart[id] < 1) delete cart[id];
     store.set('cart', cart); $('.badge').textContent = count();
-    inCart ? checkout() : toast('Added to cart');
+    inCart ? checkout() : fly(t);
   } else if ('cart' in d) checkout();
   else if ('close' in d) close();
-  else if ('orders' in d) myOrders();
+  else if ('profile' in d) profile();
+  else if ('signout' in d) popup('Are you sure you want to sign out?', '<div class="choices"><button class="btn ghost" data-no>No</button><button class="btn" data-yes>Yes, sign out</button></div>');
+  else if ('yes' in d) signOut();
+  else if ('no' in d) $('#pop').innerHTML = '';
   else if ('type' in d) { form.type = d.type; store.set('form', form); checkout(); }
   else if ('pay' in d) { form.method = d.pay; store.set('form', form); checkout(); }
   else if ('gps' in d) {
     if (!navigator.geolocation || !isSecureContext) return toast('Location needs a secure (https) site. Tap the map instead.');
     navigator.geolocation.getCurrentPosition(p => pin(p.coords.latitude, p.coords.longitude), () => toast('Could not get your location. Tap the map instead.'));
   }
-  else if ('rewards' in d) toast(S.rewards_message);
+  else if ('rewards' in d) popup(S.rewards_popup, '<button class="btn" data-no>OK</button>');
   else if ('home' in d || 'menu' in d) { tab = 'home' in d ? 'home' : 'menu'; category = null; showAll = false; query = ''; render(); scrollTo(0, 0); }
   else if ('cat' in d) { category = category === +d.cat ? null : +d.cat; query = ''; render(); }
   else if ('all' in d) { showAll = true; category = null; query = ''; $('.search').value = ''; $('#list').innerHTML = listing(); }
@@ -185,8 +255,9 @@ document.addEventListener('click', e => {
 async function loadMenu() {
   data = await api('/api/menu'); S = data.settings; theme(S); document.title = S.brand;
   if (!$('.sheet') && document.activeElement?.type !== 'search') render();
+  signIn();
 }
-loadMenu();
+loadMenu().catch(e => { hideSplash(); toast(e.message); });
 setInterval(loadMenu, 30000);
 </script>
 </body>

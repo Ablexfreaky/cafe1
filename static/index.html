@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order food</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="app" id="app"></main>
+<div id="layer"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="/common.js"></script>
+<script>
+let data, S, category = null, showAll = false, query = '', tab = 'home', timer;
+let cart = store.get('cart', {});
+const form = Object.assign({ type: 'pickup', method: '', customer: '', phone: '', address: '', note: '', reference: '' }, store.get('form', {}));
+const money = n => `${Number(n).toLocaleString()} ${esc(S.currency)}`;
+const item = id => data.items.find(i => i.id == id && i.available);
+const count = () => Object.entries(cart).reduce((n, [id, q]) => n + (item(id) ? q : 0), 0);
+const subtotal = () => Object.entries(cart).reduce((n, [id, q]) => n + (item(id)?.price || 0) * q, 0);
+const catIcon = c => c.icon.startsWith('/uploads/') ? `<img src="${esc(c.icon)}" alt="">` : esc(c.icon);
+const picture = (src, fallback) => src ? `<img src="${esc(src)}" alt="">` : esc(fallback);
+const fallbackFor = i => data.categories.find(c => c.id === i.category_id && !c.icon.startsWith('/'))?.icon || '🍽️';
+
+function card(i) {
+  return `<article class="food"><div class="photo">${picture(i.image, fallbackFor(i))}</div>
+    <div class="info"><h3 title="${esc(i.description)}">${esc(i.name)}</h3>
+    <div class="price"><span>${money(i.price)}</span><button class="plus" data-add="${i.id}" aria-label="Add ${esc(i.name)}">+</button></div></div></article>`;
+}
+
+function listing() {
+  let items = data.items.filter(i => i.available), title = S.popular_title;
+  const q = query.toLowerCase();
+  if (q) { items = items.filter(i => (i.name + ' ' + i.description).toLowerCase().includes(q)); title = 'Results'; }
+  else if (category) { items = items.filter(i => i.category_id === category); title = data.categories.find(c => c.id === category)?.name; }
+  else if (showAll || tab === 'menu') title = 'Full menu';
+  else items = items.filter(i => i.popular);
+  return `<div class="head"><h2>${esc(title)}</h2><button class="link" data-all>${esc(S.view_all)} →</button></div>
+    <div class="grid">${items.map(card).join('') || '<p class="note">Nothing here yet.</p>'}</div>`;
+}
+
+function render() {
+  const brand = S.logo ? `<img src="${esc(S.logo)}" alt="${esc(S.brand)}">` : esc(S.brand);
+  $('#app').innerHTML = `
+  <div class="top"><div><div class="brand">${brand}</div><div class="tagline">${esc(S.tagline)}</div></div>
+    <button class="round" data-orders aria-label="My orders">🔔</button></div>
+  <div class="deliver"><b>📍 ${esc(S.deliver_label)}</b>${esc(form.address || S.address)}</div>
+  <input class="search" type="search" placeholder="${esc(S.search_placeholder)}" value="${esc(query)}">
+  ${tab === 'home' ? `<section class="hero"><div class="copy"><small>${esc(S.hero_kicker)}</small><h1>${esc(S.hero_title)}</h1>
+    <p>${esc(S.hero_text)}</p><button class="btn" data-menu>${esc(S.hero_button)} →</button></div>
+    <div class="pic">${picture(S.hero_image, '🥗')}</div></section>` : ''}
+  <div class="cats">${data.categories.map(c => `<button class="cat ${category === c.id ? 'on' : ''}" data-cat="${c.id}"><i>${catIcon(c)}</i>${esc(c.name)}</button>`).join('')}</div>
+  <div id="list">${listing()}</div>
+  <section class="rewards"><span class="leaf">🌿</span><div><h3>${esc(S.rewards_title)}</h3><p>${esc(S.rewards_text)}</p></div>
+    <button class="btn" data-rewards>${esc(S.rewards_button)}</button></section>
+  <nav class="nav">
+    <button class="${tab === 'home' ? 'on' : ''}" data-home><span>⌂</span>${esc(S.nav_home)}</button>
+    <button class="${tab === 'menu' ? 'on' : ''}" data-menu><span>▦</span>${esc(S.nav_menu)}</button>
+    <button class="cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button>
+    <button data-rewards><span>☆</span>${esc(S.nav_rewards)}</button>
+    <button data-orders><span>👤</span>${esc(S.nav_profile)}</button>
+  </nav>`;
+  $('.search').oninput = e => { query = e.target.value; $('#list').innerHTML = listing(); };
+}
+
+function sheet(html) {
+  $('#layer').innerHTML = `<div class="sheet"><div><div class="row"><span></span><button class="round" data-close aria-label="Close">✕</button></div>${html}</div></div>`;
+}
+function close() { clearInterval(timer); $('#layer').innerHTML = ''; }
+
+function checkout() {
+  const scroll = $('.sheet>div')?.scrollTop || 0;
+  const lines = Object.entries(cart).filter(([id]) => item(id));
+  if (!lines.length) return sheet('<h2>Your cart is empty</h2><p class="note">Press + on a food to add it.</p>');
+  const methods = Object.entries(S.pay).filter(([, p]) => p.enabled);
+  const pay = S.pay[form.method];
+  const fee = form.type === 'delivery' ? S.delivery_fee : 0;
+  sheet(`<h2>Your order</h2>
+  <div class="panel">${lines.map(([id, q]) => `<div class="row"><span>${esc(item(id).name)}<br><span class="note">${money(item(id).price)}</span></span>
+    <span class="qty"><button data-less="${id}">−</button><b>${q}</b><button data-add="${id}">+</button></span></div>`).join('')}</div>
+  <form id="order">
+    <label>How do you want it?</label>
+    <div class="choices"><button type="button" class="choice ${form.type === 'pickup' ? 'on' : ''}" data-type="pickup">🍽️ Order (pickup)</button>
+      <button type="button" class="choice ${form.type === 'delivery' ? 'on' : ''}" data-type="delivery">🛵 Delivery (+${money(S.delivery_fee)})</button></div>
+    <label>Your name</label><input name="customer" required maxlength="80" value="${esc(form.customer)}">
+    <label>Phone number</label><input name="phone" type="tel" required minlength="9" maxlength="20" placeholder="09…" value="${esc(form.phone)}">
+    ${form.type === 'delivery' ? `<label>Tap the map to mark where you are</label><div id="map"></div>
+      <button type="button" class="btn ghost" data-gps>📍 Use my location</button>
+      <label>Area or landmark</label><input name="address" maxlength="200" value="${esc(form.address)}">` : ''}
+    <label>Note for the chef</label><input name="note" maxlength="300" value="${esc(form.note)}">
+    <label>Payment method</label>
+    <div class="choices">${methods.map(([k, p]) => `<button type="button" class="choice ${form.method === k ? 'on' : ''}" data-pay="${k}">${esc(p.label)}</button>`).join('')}</div>
+    <div class="panel"><div class="row"><span>Food</span><span>${money(subtotal())}</span></div>
+      <div class="row"><span>Delivery</span><span>${money(fee)}</span></div>
+      <div class="row total"><span>Total</span><span>${money(subtotal() + fee)}</span></div></div>
+    ${pay?.enabled ? (pay.account ? `<div class="panel">Send <b>${money(subtotal() + fee)}</b> with ${esc(pay.label)} to:<br>
+        <b style="font-size:20px">${esc(pay.account)}</b><br>${esc(pay.name)}</div>
+      <label>Transaction reference (from your receipt or SMS)</label><input name="reference" required minlength="6" maxlength="60" value="${esc(form.reference)}">`
+      : `<p class="panel">${esc(pay.label)} is not set up yet. Choose another method.</p>`) : ''}
+    <button class="btn wide" ${pay?.account ? '' : 'disabled'}>Send order to the kitchen</button>
+  </form>`);
+  $('.sheet>div').scrollTop = scroll;
+  $('#order').oninput = e => { form[e.target.name] = e.target.value; store.set('form', form); };
+  $('#order').onsubmit = send;
+  if (form.type === 'delivery') showMap();
+}
+
+let marker, map;
+function showMap() {
+  if (!window.L) { $('#map').textContent = 'The map needs internet. Check your connection or press "Use my location".'; return; }
+  map?.remove();
+  const here = form.lat ? [form.lat, form.lng] : [S.map_lat, S.map_lng];
+  map = L.map('map').setView(here, 15);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
+  marker = form.lat ? L.marker(here).addTo(map) : null;
+  map.on('click', e => pin(e.latlng.lat, e.latlng.lng));
+}
+function pin(lat, lng) {
+  Object.assign(form, { lat, lng }); store.set('form', form);
+  if (!map || !window.L) return toast('Location saved');
+  marker ? marker.setLatLng([lat, lng]) : marker = L.marker([lat, lng]).addTo(map);
+  map.setView([lat, lng]);
+}
+
+async function send(e) {
+  e.preventDefault();
+  const button = $('#order .wide'); button.disabled = true;
+  try {
+    const body = { ...form, cart: Object.entries(cart).filter(([id]) => item(id)).map(([id, qty]) => ({ id: +id, qty })) };
+    const { token } = await api('/api/order', body);
+    store.set('orders', [token, ...store.get('orders', [])].slice(0, 10));
+    cart = {}; store.set('cart', cart); form.reference = ''; store.set('form', form);
+    render(); myOrders();
+  } catch (err) { toast(err.message); button.disabled = false; }
+}
+
+function statusText(o) {
+  if (o.status === 'new') return 'Waiting for the chef to accept';
+  if (o.status === 'cooking') {
+    const left = Math.ceil((o.ready_at - o.now) / 60);
+    return left > 0 ? `Cooking: about ${left} min left` : 'Cooking: almost ready';
+  }
+  if (o.status === 'ready') return o.type === 'delivery' ? 'Ready, on the way to you' : 'Ready for pickup';
+  return o.status === 'done' ? 'Completed' : 'Cancelled, please contact us';
+}
+async function myOrders() {
+  clearInterval(timer);
+  sheet('<h2>My orders</h2><div id="mine"><p class="note">Loading…</p></div>');
+  const load = async () => {
+    const orders = await Promise.all(store.get('orders', []).map(t => api('/api/order?token=' + encodeURIComponent(t)).catch(() => null)));
+    const el = $('#mine'); if (!el) return clearInterval(timer);
+    el.innerHTML = orders.filter(Boolean).map(o => `<div class="panel"><div class="row"><b>Order #${o.id}</b><b>${money(o.total)}</b></div>
+      <p><span class="tag ${esc(o.status)}">${statusText(o)}</span></p>
+      <p class="note">${o.lines.map(l => `${l.qty} × ${esc(l.name)}`).join(', ')}</p>
+      <p class="note">${o.paid ? '✅ Payment confirmed' : 'Payment being checked'}</p></div>`).join('') || '<p class="note">No orders yet.</p>';
+  };
+  await load(); timer = setInterval(load, 5000);
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  const d = t.dataset, inCart = !!t.closest('.sheet');
+  if ('add' in d || 'less' in d) {
+    const id = d.add ?? d.less;
+    cart[id] = Math.min(50, (cart[id] || 0) + ('add' in d ? 1 : -1));
+    if (cart[id] < 1) delete cart[id];
+    store.set('cart', cart); $('.badge').textContent = count();
+    inCart ? checkout() : toast('Added to cart');
+  } else if ('cart' in d) checkout();
+  else if ('close' in d) close();
+  else if ('orders' in d) myOrders();
+  else if ('type' in d) { form.type = d.type; store.set('form', form); checkout(); }
+  else if ('pay' in d) { form.method = d.pay; store.set('form', form); checkout(); }
+  else if ('gps' in d) {
+    if (!navigator.geolocation || !isSecureContext) return toast('Location needs a secure (https) site. Tap the map instead.');
+    navigator.geolocation.getCurrentPosition(p => pin(p.coords.latitude, p.coords.longitude), () => toast('Could not get your location. Tap the map instead.'));
+  }
+  else if ('rewards' in d) toast(S.rewards_message);
+  else if ('home' in d || 'menu' in d) { tab = 'home' in d ? 'home' : 'menu'; category = null; showAll = false; query = ''; render(); scrollTo(0, 0); }
+  else if ('cat' in d) { category = category === +d.cat ? null : +d.cat; query = ''; render(); }
+  else if ('all' in d) { showAll = true; category = null; query = ''; $('.search').value = ''; $('#list').innerHTML = listing(); }
+});
+
+async function loadMenu() {
+  data = await api('/api/menu'); S = data.settings; theme(S); document.title = S.brand;
+  if (!$('.sheet') && document.activeElement?.type !== 'search') render();
+}
+loadMenu();
+setInterval(loadMenu, 30000);
+</script>
+</body>
+</html>

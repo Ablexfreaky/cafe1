@@ -57,6 +57,7 @@ DEFAULT_SETTINGS = {
     "nav_profile": "Profile",
     "currency": "Br",
     "delivery_fee": 50,
+    "test_mode": False,
     "map_lat": 14.1031,
     "map_lng": 38.2828,
     "pay": {k: {"label": label, "enabled": True, "name": "", "account": ""} for k, label in PAY_KEYS},
@@ -287,6 +288,9 @@ def place_order(con, body):
     if not pay or not pay["enabled"]:
         raise Bad("Choose a payment method")
     reference = text(body.get("reference"), 60).upper()
+    testing = settings.get("test_mode", False)
+    if testing:  # no payment needed; the order is clearly marked as a test
+        reference = "TEST-" + secrets.token_hex(4).upper()
     if len(reference) < 6:
         raise Bad("Enter the transaction reference from your payment")
     if con.execute("SELECT 1 FROM orders WHERE reference=? AND method=? AND status!='cancelled'",
@@ -297,7 +301,7 @@ def place_order(con, body):
     con.execute("""INSERT INTO orders(token,created,customer,phone,type,address,lat,lng,note,lines,
                    subtotal,fee,total,method,reference) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (token, time.time(), name, phone, kind, address, lat, lng, note, json.dumps(lines),
-                 subtotal, fee, subtotal + fee, pay["label"], reference))
+                 subtotal, fee, subtotal + fee, pay["label"] + (" (TEST)" if testing else ""), reference))
     return {"token": token}
 
 
@@ -308,6 +312,8 @@ def save_settings(con, body):
             continue
         if key in ("logo", "hero_image", "splash"):
             current[key] = save_image(con, body[key])
+        elif key == "test_mode":
+            current[key] = bool(body[key])
         elif key == "delivery_fee":
             current[key] = number(body[key], 0, 10000)
         elif key == "map_lat":

@@ -97,11 +97,11 @@ function checkout() {
     <div class="panel"><div class="row"><span>Food</span><span>${money(subtotal())}</span></div>
       <div class="row"><span>Delivery</span><span>${money(fee)}</span></div>
       <div class="row total"><span>Total</span><span>${money(subtotal() + fee)}</span></div></div>
-    ${pay?.enabled ? (pay.account ? `<div class="panel">Send <b>${money(subtotal() + fee)}</b> with ${esc(pay.label)} to:<br>
+    ${S.test_mode ? '<p class="panel"><b>🧪 TEST MODE:</b> do not send money. No payment reference is needed.</p>' : pay?.enabled ? (pay.account ? `<div class="panel">Send <b>${money(subtotal() + fee)}</b> with ${esc(pay.label)} to:<br>
         <b style="font-size:20px">${esc(pay.account)}</b><br>${esc(pay.name)}</div>
       <label>Transaction reference (from your receipt or SMS)</label><input name="reference" required minlength="6" maxlength="60" value="${esc(form.reference)}">`
       : `<p class="panel">${esc(pay.label)} is not set up yet. Choose another method.</p>`) : ''}
-    <button class="btn wide" ${pay?.account ? '' : 'disabled'}>Send order to the kitchen</button>
+    <button class="btn wide" ${pay && (pay.account || S.test_mode) ? '' : 'disabled'}>Send order to the kitchen</button>
   </form>`);
   $('.sheet>div').scrollTop = scroll;
   $('#order').oninput = e => { form[e.target.name] = e.target.value; store.set('form', form); };

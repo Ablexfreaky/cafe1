@@ -95,6 +95,7 @@ login('admin', token => {
     'Payments & delivery'() {
       const s = data.settings;
       return `<form class="panel" data-path="/api/settings">
+        ${tick('🧪 Test mode: orders need no payment (turn OFF before real customers)', 'test_mode', s.test_mode)}
         ${field('Delivery fee', 'delivery_fee', s.delivery_fee, 'number', 'min="0" required')}
         ${field('Map centre latitude (Shire)', 'map_lat', s.map_lat, 'number', 'step="any" required')}
         ${field('Map centre longitude', 'map_lng', s.map_lng, 'number', 'step="any" required')}

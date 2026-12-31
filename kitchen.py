@@ -18,7 +18,10 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 DATA = Path(os.environ.get("DATA_DIR", ROOT / "data"))
-DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+DATABASE_URL = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+                # also accepts a prefixed name such as STORAGE_URL
+                or next((v for k, v in sorted(os.environ.items())
+                         if k.endswith("_URL") and v.startswith(("postgres://", "postgresql://"))), None))
 ONLINE = bool(os.environ.get("VERCEL"))
 LOCK = threading.RLock()
 
@@ -174,6 +177,13 @@ def init():
             for name, cat, price, desc, popular in SEED_ITEMS:
                 con.execute("INSERT INTO items(category_id,name,price,description,popular) VALUES(?,?,?,?,?)",
                             (ids[cat], name, price, desc, popular))
+
+
+def problem(error):
+    """Our own setup messages are safe to show. Other errors: the type only, never secrets."""
+    traceback.print_exc()
+    reason = str(error) if type(error) is RuntimeError else type(error).__name__
+    return {"error": "Server problem: " + reason}
 
 
 class Bad(Exception):
@@ -383,9 +393,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, file.read_bytes(), types[file.suffix], "no-cache")
         except Bad as e:
             self.send(e.code, {"error": str(e)})
-        except Exception:
-            traceback.print_exc()
-            self.send(500, {"error": "Server problem. Check the server log."})
+        except Exception as error:
+            self.send(500, problem(error))
 
     def target(self):
         """The page asked for. Vercel passes it in ?__path= because of the rewrite."""
@@ -410,9 +419,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(e.code, {"error": str(e)})
         except (ValueError, KeyError, TypeError, AttributeError):
             self.send(400, {"error": "Invalid request"})
-        except Exception:
-            traceback.print_exc()
-            self.send(500, {"error": "Server problem. Check the server log."})
+        except Exception as error:
+            self.send(500, problem(error))
 
     def route(self, con, path, body):
         ok = {"ok": True}

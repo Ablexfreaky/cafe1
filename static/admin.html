@@ -12,7 +12,7 @@
 <script>
 login('admin', token => {
   let data, tab = 'Orders', images = {};
-  const TABS = ['Orders', 'Foods', 'Categories', 'Page', 'Payments & delivery', 'Passwords'];
+  const TABS = ['Orders', 'Foods', 'Categories', 'Reviews', 'Page', 'Payments & delivery', 'Passwords'];
   $('#out').onclick = () => logout('admin');
 
   // shrink photos in the browser so uploads stay small
@@ -20,12 +20,13 @@ login('admin', token => {
     return new Promise((ok, fail) => {
       const img = new Image();
       img.onload = () => {
-        const k = Math.min(1, 900 / Math.max(img.width, img.height));
+        const k = Math.min(1, 800 / Math.max(img.width, img.height));
         const c = document.createElement('canvas');
         c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height);
         let out = c.toDataURL('image/webp', .85);
-        if (!out.startsWith('data:image/webp')) out = c.toDataURL('image/jpeg', .85);
+        // browsers without WEBP: PNG keeps cut-out backgrounds see-through
+        if (!out.startsWith('data:image/webp')) out = c.toDataURL('image/png');
         ok(out); URL.revokeObjectURL(img.src);
       };
       img.onerror = () => fail(new Error('That file is not a picture'));
@@ -62,7 +63,7 @@ login('admin', token => {
         ${field(`Price (${esc(data.settings.currency)})`, 'price', i.price ?? '', 'number', 'required min="0" step="any"')}
         ${field('Description', 'description', i.description || '', 'text', 'maxlength="300"')}
         <label>Category</label><select name="category_id">${data.categories.map(c => `<option value="${c.id}" ${c.id === i.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-        ${tick('Show in "Popular Now"', 'popular', i.popular)}${tick('Available to order', 'available', i.available ?? 1)}
+        ${tick('Show in the popular row', 'popular', i.popular)}${tick('Available to order', 'available', i.available ?? 1)}
         <div class="btns"><button class="btn">${i.id ? 'Save' : 'Add food'}</button>${i.id ? `<button type="button" class="btn ghost" data-delete="/api/item/delete" data-id="${i.id}">Delete</button>` : ''}</div></form>`;
       return `<h2>Add a food</h2><div class="cards">${form({})}</div><h2>Your foods</h2><div class="cards">${data.items.map(form).join('')}</div>`;
     },
@@ -78,16 +79,19 @@ login('admin', token => {
       };
       return `<div class="cards">${data.categories.map(form).join('')}${form({})}</div>`;
     },
+    async Reviews() {
+      const reviews = await api('/api/allreviews', null, token);
+      return `<div class="cards">${reviews.map(r => `<article class="panel"><b>${esc(r.food)}</b><p>${esc(r.name)} · ${'★'.repeat(r.stars)}</p><p>${esc(r.body)}</p>
+        <div class="btns"><button class="btn ghost" data-delete="/api/review/delete" data-id="${r.id}">Delete</button></div></article>`).join('') || '<p>No reviews yet.</p>'}</div>`;
+    },
     Page() {
       const s = data.settings;
-      const texts = [['brand', 'Business name'], ['tagline', 'Line under the name'], ['deliver_label', '"Deliver to" label'], ['address', 'Address shown at top'],
-        ['search_placeholder', 'Search box text'], ['hero_kicker', 'Banner small line'], ['hero_title', 'Banner title'], ['hero_text', 'Banner text'], ['hero_button', 'Banner button'],
-        ['popular_title', 'Popular section title'], ['view_all', '"View All" text'], ['rewards_title', 'Rewards title'], ['rewards_text', 'Rewards text'], ['rewards_button', 'Rewards button'],
-        ['rewards_popup', 'Message when rewards is pressed'], ['nav_home', 'Bottom button: Home'], ['nav_menu', 'Bottom button: Menu'], ['nav_rewards', 'Bottom button: Rewards'], ['nav_profile', 'Bottom button: Profile'], ['currency', 'Currency']];
+      const texts = [['brand', 'Business name'], ['headline', 'Title line 1'], ['headline2', 'Title line 2'], ['headline_word', 'Red word in the title'],
+        ['search_placeholder', 'Search box text'], ['popular_title', 'First row title (foods marked popular)'], ['more_title', 'Second row title (other foods)'],
+        ['view_all', '"See All" text'], ['rewards_popup', 'Message when the bell is pressed'], ['currency', 'Currency']];
       return `<form class="panel" data-path="/api/settings">
         <label>Intro GIF (shown when the site opens, up to 3 MB)</label>${picture('splash', s.splash)}
         <label>Logo (replaces the name)</label>${picture('logo', s.logo)}
-        <label>Banner picture</label>${picture('hero_image', s.hero_image)}
         ${field('Main colour', 'primary', s.primary, 'color')}${field('Dark colour', 'dark', s.dark, 'color')}${field('Background colour', 'background', s.background, 'color')}
         ${texts.map(([k, l]) => field(l, k, s[k])).join('')}
         <button class="btn wide">Save page</button></form>`;

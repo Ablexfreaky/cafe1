@@ -32,9 +32,14 @@ DEFAULT_SETTINGS = {
     "brand": "MY KITCHEN",
     "tagline": "NATURALLY FAST FOOD",
     "logo": "",
-    "primary": "#e8661b",
-    "dark": "#2f4a33",
-    "background": "#f7f2ea",
+    "primary": "#9e0a10",
+    "dark": "#222222",
+    "background": "#f5f5f5",
+    "headline": "Choose",
+    "headline2": "Your Favorite",
+    "headline_word": "Food",
+    "more_title": "More Food",
+    "design": 2,
     "deliver_label": "Deliver to",
     "address": "Shire, Tigray",
     "search_placeholder": "Search for food...",
@@ -46,7 +51,7 @@ DEFAULT_SETTINGS = {
     "splash": "",
     "rewards_popup": "Order first and get bonus",
     "popular_title": "Popular Now",
-    "view_all": "View All",
+    "view_all": "See All",
     "rewards_title": "Rewards",
     "rewards_text": "Earn points with every order and unlock exclusive perks.",
     "rewards_button": "Join Now",
@@ -146,6 +151,8 @@ SCHEMA = [
     "CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, role TEXT, expires DOUBLE PRECISION)",
     "CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, data BYTEA)",
     "CREATE TABLE IF NOT EXISTS fails(ip TEXT, at DOUBLE PRECISION)",
+    """CREATE TABLE IF NOT EXISTS reviews(id {ID}, item_id INTEGER REFERENCES items(id) ON DELETE CASCADE,
+       order_id INTEGER, name TEXT, stars INTEGER, body TEXT, created DOUBLE PRECISION, UNIQUE(order_id,item_id))""",
 ]
 
 
@@ -173,7 +180,14 @@ def init():
             con.execute(statement.replace("{ID}", kind))
         if kv_get(con, "passwords") is None:
             kv_set(con, "passwords", {r: hash_pw(p) for r, p in first_passwords().items()})
-        if kv_get(con, "settings") is None:
+        saved = kv_get(con, "settings")
+        if saved and saved.get("design") != 2:  # move untouched old colours to the new design
+            for key, old in (("primary", "#e8661b"), ("dark", "#2f4a33"), ("background", "#f7f2ea"), ("view_all", "View All")):
+                if saved.get(key) == old:
+                    saved[key] = DEFAULT_SETTINGS[key]
+            saved["design"] = 2
+            kv_set(con, "settings", saved)
+        if saved is None:
             kv_set(con, "settings", DEFAULT_SETTINGS)
             ids = [con.execute("INSERT INTO categories(name,icon,sort) VALUES(?,?,?) RETURNING id",
                                (n, i, s)).fetchone()["id"] for s, (n, i) in enumerate(SEED_CATEGORIES)]
@@ -305,6 +319,26 @@ def place_order(con, body):
     return {"token": token}
 
 
+def add_review(con, body):
+    """Only someone who ordered this food can review it, once per order."""
+    item = con.execute("SELECT * FROM items WHERE id=?", (int(number(body.get("item"))),)).fetchone()
+    name, comment = text(body.get("name"), 40), text(body.get("body"), 300)
+    stars = int(number(body.get("stars"), 1, 5))
+    if not item or not name or not comment:
+        raise Bad("Write a short review")
+    tokens = body.get("tokens") if isinstance(body.get("tokens"), list) else []
+    for token in tokens[:10]:
+        order = con.execute("SELECT * FROM orders WHERE token=? AND status<>'cancelled'", (str(token),)).fetchone()
+        if not order or not any(l["name"] == item["name"] for l in json.loads(order["lines"])):
+            continue
+        if con.execute("SELECT 1 FROM reviews WHERE order_id=? AND item_id=?", (order["id"], item["id"])).fetchone():
+            continue
+        con.execute("INSERT INTO reviews(item_id,order_id,name,stars,body,created) VALUES(?,?,?,?,?,?)",
+                    (item["id"], order["id"], name, stars, comment, time.time()))
+        return {"ok": True}
+    raise Bad("Order this food first, then you can review it once")
+
+
 def save_settings(con, body):
     current = kv_get(con, "settings")
     for key, default in DEFAULT_SETTINGS.items():
@@ -375,6 +409,16 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as con:
                     if path == "/api/menu":
                         return self.send(200, menu(con))
+                    if path == "/api/reviews":
+                        item = int(number(query.get("item", ["0"])[0]))
+                        rows = con.execute("SELECT id,name,stars,body,created FROM reviews WHERE item_id=? "
+                                           "ORDER BY id DESC LIMIT 50", (item,))
+                        return self.send(200, [dict(r) for r in rows])
+                    if path == "/api/allreviews":
+                        self.require(con, "admin")
+                        rows = con.execute("SELECT r.*, i.name AS food FROM reviews r JOIN items i ON i.id=r.item_id "
+                                           "ORDER BY r.id DESC LIMIT 200")
+                        return self.send(200, [dict(r) for r in rows])
                     if path == "/api/order":
                         token = query.get("token", [""])[0]
                         row = con.execute("SELECT * FROM orders WHERE token=?", (token,)).fetchone()
@@ -444,6 +488,8 @@ class Handler(BaseHTTPRequestHandler):
         ok = {"ok": True}
         if path == "/api/order":
             return place_order(con, body)
+        if path == "/api/review":
+            return add_review(con, body)
         if path == "/api/login":
             role = body.get("role")
             stored = kv_get(con, "passwords").get(role)
@@ -506,6 +552,8 @@ class Handler(BaseHTTPRequestHandler):
                                VALUES(?,?,?,?,?,?,?)""", values)
         elif path == "/api/item/delete":
             con.execute("DELETE FROM items WHERE id=?", (body["id"],))
+        elif path == "/api/review/delete":
+            con.execute("DELETE FROM reviews WHERE id=?", (body["id"],))
         elif path == "/api/password":
             role, new = body.get("role"), str(body.get("password", ""))
             if role not in ("admin", "chef") or len(new) < 6:

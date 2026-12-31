@@ -9,12 +9,17 @@
 <body>
 <div class="splash" id="splash"><img src="/splash.gif" alt="Welcome"></div>
 <main class="app" id="app"></main>
+<div id="detail"></div>
 <div id="layer"></div>
 <div id="pop"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="/common.js"></script>
 <script>
-let data, S, category = null, showAll = false, query = '', tab = 'home', timer;
+let data, S, category = null, showAll = false, query = '', tab = 'home', timer, sort = '', viewing = null, lastMenu = '';
+const favKey = () => 'favs:' + user.toLowerCase();
+const favs = () => store.get(favKey(), []);
+const catName = i => data.categories.find(c => c.id === i.category_id)?.name || '';
+const heart = i => `<button class="heart ${favs().includes(i.id) ? 'on' : ''}" data-fav="${i.id}" aria-label="Favorite">${favs().includes(i.id) ? '♥' : '♡'}</button>`;
 let cart = store.get('cart', {}), user = store.get('user', '');
 const ordersKey = () => 'orders:' + user.toLowerCase();
 const form = Object.assign({ type: 'pickup', method: '', customer: '', phone: '', address: '', note: '', reference: '' }, store.get('form', {}));
@@ -27,50 +32,97 @@ const picture = (src, fallback) => src ? `<img src="${esc(src)}" alt="">` : esc(
 const fallbackFor = i => data.categories.find(c => c.id === i.category_id && !c.icon.startsWith('/'))?.icon || '🍽️';
 
 function card(i) {
-  return `<article class="food"><div class="photo">${picture(i.image, fallbackFor(i))}</div>
-    <div class="info"><h3 title="${esc(i.description)}">${esc(i.name)}</h3>
-    <div class="price"><span>${money(i.price)}</span><button class="plus" data-add="${i.id}" aria-label="Add ${esc(i.name)}">+</button></div></div></article>`;
+  return `<article class="food" data-open="${i.id}">${heart(i)}<div class="photo">${picture(i.image, fallbackFor(i))}</div>
+    <h3>${esc(i.name)}</h3><p class="kind">${esc(catName(i))}</p>
+    <div class="price"><span>${money(i.price)}</span><button class="plus" data-add="${i.id}" aria-label="Add ${esc(i.name)}">+</button></div></article>`;
+}
+
+function section(title, items, scroll) {
+  return `<div class="head"><h2>${esc(title)}</h2>${scroll ? `<button class="link" data-all>${esc(S.view_all)}</button>` : ''}</div>
+    <div class="${scroll ? 'strip' : 'grid'}">${items.map(card).join('') || '<p class="note">Nothing here yet.</p>'}</div>`;
 }
 
 function listing() {
-  let items = data.items.filter(i => i.available), title = S.popular_title;
+  let items = data.items.filter(i => i.available);
+  if (sort) items.sort((a, b) => sort === 'low' ? a.price - b.price : b.price - a.price);
   const q = query.toLowerCase();
-  if (q) { items = items.filter(i => (i.name + ' ' + i.description).toLowerCase().includes(q)); title = 'Results'; }
-  else if (category) { items = items.filter(i => i.category_id === category); title = data.categories.find(c => c.id === category)?.name; }
-  else if (showAll || tab === 'menu') title = 'Full menu';
-  else items = items.filter(i => i.popular);
-  return `<div class="head"><h2>${esc(title)}</h2><button class="link" data-all>${esc(S.view_all)} →</button></div>
-    <div class="grid">${items.map(card).join('') || '<p class="note">Nothing here yet.</p>'}</div>`;
+  if (q) return section('Results', items.filter(i => (i.name + ' ' + i.description + ' ' + catName(i)).toLowerCase().includes(q)));
+  if (tab === 'favs') return section('My favorites', items.filter(i => favs().includes(i.id)));
+  if (category) return section(data.categories.find(c => c.id === category)?.name, items.filter(i => i.category_id === category));
+  if (showAll) return section('All food', items);
+  const popular = items.filter(i => i.popular), more = items.filter(i => !i.popular);
+  return section(S.popular_title, popular, true) + (more.length ? section(S.more_title, more, true) : '');
 }
 
 function render() {
-  const brand = S.logo ? `<img src="${esc(S.logo)}" alt="${esc(S.brand)}">` : esc(S.brand);
+  const all = !category && !showAll && tab === 'home';
   $('#app').innerHTML = `
-  <div class="top"><div><div class="brand">${brand}</div><div class="tagline">${esc(S.tagline)}</div></div>
-    <button class="round" data-profile aria-label="My profile">🔔</button></div>
-  <div class="deliver"><b>📍 ${esc(S.deliver_label)}</b>${esc(form.address || S.address)}</div>
-  <input class="search" type="search" placeholder="${esc(S.search_placeholder)}" value="${esc(query)}">
-  ${tab === 'home' ? `<section class="hero"><div class="copy"><small>${esc(S.hero_kicker)}</small><h1>${esc(S.hero_title)}</h1>
-    <p>${esc(S.hero_text)}</p><button class="btn" data-menu>${esc(S.hero_button)} →</button></div>
-    <div class="pic">${picture(S.hero_image, '🥗')}</div></section>` : ''}
-  <div class="cats">${data.categories.map(c => `<button class="cat ${category === c.id ? 'on' : ''}" data-cat="${c.id}"><i>${catIcon(c)}</i>${esc(c.name)}</button>`).join('')}</div>
+  <div class="top"><button class="avatar" data-profile aria-label="My profile">${esc((user[0] || '?').toUpperCase())}</button>
+    <button class="bell" data-rewards aria-label="Rewards">🔔</button></div>
+  <h1 class="headline">${esc(S.headline)}<br>${esc(S.headline2)} <span>${esc(S.headline_word)}</span></h1>
+  <div class="searchrow"><input class="search" type="search" placeholder="${esc(S.search_placeholder)}" value="${esc(query)}">
+    <button class="filter" data-filter aria-label="Sort by price">⚙</button></div>
+  <div class="cats"><button class="cat ${all ? 'on' : ''}" data-home>All</button>${data.categories.map(c => `<button class="cat ${category === c.id ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</button>`).join('')}</div>
   <div id="list">${listing()}</div>
-  <section class="rewards"><span class="leaf">🌿</span><div><h3>${esc(S.rewards_title)}</h3><p>${esc(S.rewards_text)}</p></div>
-    <button class="btn" data-rewards>${esc(S.rewards_button)}</button></section>
   <nav class="nav">
-    <button class="${tab === 'home' ? 'on' : ''}" data-home><span>⌂</span>${esc(S.nav_home)}</button>
-    <button class="${tab === 'menu' ? 'on' : ''}" data-menu><span>▦</span>${esc(S.nav_menu)}</button>
+    <button class="${tab === 'home' ? 'on' : ''}" data-home aria-label="Home">⌂</button>
+    <button class="${tab === 'favs' ? 'on' : ''}" data-favs aria-label="Favorites">♡</button>
     <button class="cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button>
-    <button data-rewards><span>☆</span>${esc(S.nav_rewards)}</button>
-    <button data-profile><span>👤</span>${esc(S.nav_profile)}</button>
+    <button data-profile aria-label="Profile">👤</button>
   </nav>`;
   $('.search').oninput = e => { query = e.target.value; $('#list').innerHTML = listing(); };
 }
 
+/* ---- food detail page ---- */
+function openFood(id) {
+  if (!item(id)) return;
+  viewing = { id: +id, qty: 1, tab: 'details', more: false, reviews: null };
+  detail();
+  loadReviews();
+}
+async function loadReviews() {
+  const id = viewing.id;
+  const reviews = await api('/api/reviews?item=' + id).catch(() => []);
+  if (viewing?.id === id) { viewing.reviews = reviews; if (viewing.tab === 'reviews') detail(); }
+}
+function detail() {
+  const i = item(viewing.id), v = viewing;
+  if (!i) return closeFood();
+  const long = i.description.length > 110;
+  const body = v.tab === 'details'
+    ? `<p class="about">${esc(long && !v.more ? i.description.slice(0, 110) + '… ' : i.description + ' ')}${long ? `<button class="link" data-more>${v.more ? 'See less.' : 'See more.'}</button>` : ''}</p>`
+    : `${v.reviews === null ? '<p class="note">Loading…</p>' : v.reviews.map(r => `<div class="review"><b>${esc(r.name)}</b> <span class="stars">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</span><p>${esc(r.body)}</p></div>`).join('') || '<p class="note">No reviews yet.</p>'}
+      <form id="review"><select name="stars" aria-label="Stars">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select>
+      <input name="body" required maxlength="300" placeholder="Write your review"><button class="btn">Send</button></form>`;
+  const scroll = $('.detail')?.scrollTop || 0;
+  $('#detail').innerHTML = `<div class="detail"><div class="page">
+    <div class="dome"><button class="circle" data-back aria-label="Back">‹</button>
+      <span>${heart(i)}<button class="circle cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button></span></div>
+    <div class="big">${picture(i.image, fallbackFor(i))}</div>
+    <div class="row title"><h2>${esc(i.name)}</h2><b>${money(i.price)}</b></div>
+    <p class="kind">${esc(catName(i))}</p>
+    <div class="pills"><button class="cat ${v.tab === 'details' ? 'on' : ''}" data-tab="details">Details</button>
+      <button class="cat ${v.tab === 'reviews' ? 'on' : ''}" data-tab="reviews">Reviews</button></div>
+    ${body}
+    <div class="buy"><div class="stepper"><button data-q="-1" aria-label="Less">−</button><b>${v.qty}</b><button data-q="1" aria-label="More">+</button></div>
+      <button class="btn" data-addmany>Add to Cart</button></div>
+  </div></div>`;
+  $('.detail').scrollTop = scroll;
+  if ($('#review')) $('#review').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('/api/review', { item: v.id, name: user, stars: +f.stars.value, body: f.body.value, tokens: store.get(ordersKey(), []) });
+      toast('Thank you for your review'); loadReviews();
+    } catch (err) { toast(err.message); }
+  };
+}
+function closeFood() { viewing = null; $('#detail').innerHTML = ''; render(); }
+
 function sheet(html) {
   $('#layer').innerHTML = `<div class="sheet"><div><div class="row"><span></span><button class="round" data-close aria-label="Close">✕</button></div>${html}</div></div>`;
 }
-function close() { clearInterval(timer); $('#layer').innerHTML = ''; }
+function close() { clearInterval(timer); $('#layer').innerHTML = ''; if (viewing) detail(); }
 
 function checkout() {
   const scroll = $('.sheet>div')?.scrollTop || 0;
@@ -195,23 +247,26 @@ function signOut() {
   user = ''; cart = {};
   Object.assign(form, { customer: '', phone: '', address: '', note: '', reference: '', method: '', lat: null, lng: null });
   store.set('user', ''); store.set('cart', cart); store.set('form', form);
-  $('#pop').innerHTML = ''; close(); tab = 'home'; category = null; query = ''; render(); signIn();
+  $('#pop').innerHTML = ''; viewing = null; $('#detail').innerHTML = ''; close(); tab = 'home'; category = null; query = ''; render(); signIn();
 }
 
 // the chosen food flies into the cart button
 function fly(button) {
-  const photo = button.closest('.food')?.querySelector('.photo'), target = $('.cartbtn');
-  if (!photo || !target) return;
-  const a = photo.getBoundingClientRect(), b = target.getBoundingClientRect();
-  const size = Math.min(a.width, 90), ghost = document.createElement('div');
+  const page = button.closest('.detail');
+  const photo = page ? page.querySelector('.big') : button.closest('.food')?.querySelector('.photo');
+  const target = () => $(page ? '.detail .cartbtn' : '.nav .cartbtn');
+  if (!photo || !target()) return;
+  const a = photo.getBoundingClientRect(), b = target().getBoundingClientRect();
+  const size = Math.min(a.width, 110), ghost = document.createElement('div');
   ghost.className = 'fly'; ghost.innerHTML = photo.innerHTML;
   Object.assign(ghost.style, { left: a.left + (a.width - size) / 2 + 'px', top: a.top + (a.height - size) / 2 + 'px', width: size + 'px', height: size + 'px' });
   document.body.append(ghost);
   const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
   ghost.animate([{ transform: 'none' }, { transform: `translate(${dx * .5}px,${dy * .5 - 90}px) scale(.8)`, offset: .5 },
     { transform: `translate(${dx}px,${dy}px) scale(.15)`, opacity: .5 }], { duration: 750, easing: 'ease-in' })
-    .onfinish = () => { ghost.remove(); const c = $('.cartbtn'); c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); };
+    .onfinish = () => { ghost.remove(); const c = target(); if (c) { c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); } };
 }
+const badges = () => document.querySelectorAll('.badge').forEach(b => b.textContent = count());
 
 function hideSplash() {
   const el = $('#splash'); if (!el || el.dataset.hiding) return;
@@ -225,16 +280,32 @@ $('#splash').addEventListener('click', hideSplash);
 setTimeout(hideSplash, 8000);
 
 document.addEventListener('click', e => {
-  const t = e.target.closest('button'); if (!t) return;
+  const t = e.target.closest('button');
+  if (!t) { const card = e.target.closest('[data-open]'); if (card) openFood(card.dataset.open); return; }
   t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop');
   const d = t.dataset, inCart = !!t.closest('.sheet');
   if ('add' in d || 'less' in d) {
     const id = d.add ?? d.less;
     cart[id] = Math.min(50, (cart[id] || 0) + ('add' in d ? 1 : -1));
     if (cart[id] < 1) delete cart[id];
-    store.set('cart', cart); $('.badge').textContent = count();
+    store.set('cart', cart); badges();
     inCart ? checkout() : fly(t);
   } else if ('cart' in d) checkout();
+  else if ('back' in d) closeFood();
+  else if ('fav' in d) {
+    const id = +d.fav, list = favs();
+    store.set(favKey(), list.includes(id) ? list.filter(x => x !== id) : [...list, id]);
+    viewing ? detail() : $('#list').innerHTML = listing();
+  }
+  else if ('q' in d) { viewing.qty = Math.max(1, Math.min(50, viewing.qty + +d.q)); detail(); }
+  else if ('tab' in d) { viewing.tab = d.tab; detail(); }
+  else if ('more' in d) { viewing.more = !viewing.more; detail(); }
+  else if ('addmany' in d) {
+    cart[viewing.id] = Math.min(50, (cart[viewing.id] || 0) + viewing.qty);
+    store.set('cart', cart); badges(); fly(t);
+  }
+  else if ('filter' in d) popup('Sort by price', '<div class="choices"><button class="btn ghost" data-sort="low">Low to high</button><button class="btn ghost" data-sort="high">High to low</button></div>');
+  else if ('sort' in d) { sort = d.sort; $('#pop').innerHTML = ''; $('#list').innerHTML = listing(); }
   else if ('close' in d) close();
   else if ('profile' in d) profile();
   else if ('signout' in d) popup('Are you sure you want to sign out?', '<div class="choices"><button class="btn ghost" data-no>No</button><button class="btn" data-yes>Yes, sign out</button></div>');
@@ -247,14 +318,15 @@ document.addEventListener('click', e => {
     navigator.geolocation.getCurrentPosition(p => pin(p.coords.latitude, p.coords.longitude), () => toast('Could not get your location. Tap the map instead.'));
   }
   else if ('rewards' in d) popup(S.rewards_popup, '<button class="btn" data-no>OK</button>');
-  else if ('home' in d || 'menu' in d) { tab = 'home' in d ? 'home' : 'menu'; category = null; showAll = false; query = ''; render(); scrollTo(0, 0); }
-  else if ('cat' in d) { category = category === +d.cat ? null : +d.cat; query = ''; render(); }
-  else if ('all' in d) { showAll = true; category = null; query = ''; $('.search').value = ''; $('#list').innerHTML = listing(); }
+  else if ('home' in d || 'favs' in d) { tab = 'home' in d ? 'home' : 'favs'; category = null; showAll = false; query = ''; sort = ''; render(); scrollTo(0, 0); }
+  else if ('cat' in d) { category = category === +d.cat ? null : +d.cat; tab = 'home'; showAll = false; query = ''; const x = $('.cats').scrollLeft; render(); $('.cats').scrollLeft = x; }
+  else if ('all' in d) { showAll = true; category = null; query = ''; render(); }
 });
 
 async function loadMenu() {
   data = await api('/api/menu'); S = data.settings; theme(S); document.title = S.brand;
-  if (!$('.sheet') && document.activeElement?.type !== 'search') render();
+  const now = JSON.stringify(data);  // redraw only when the menu really changed
+  if (now !== lastMenu && !$('.sheet') && document.activeElement?.type !== 'search') { render(); lastMenu = now; }
   signIn();
 }
 loadMenu().catch(e => { hideSplash(); toast(e.message); });

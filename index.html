@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order food</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="splash" id="splash"><img src="/splash.gif" alt="Welcome"></div>
+<main class="app" id="app"></main>
+<div id="detail"></div>
+<div id="layer"></div>
+<div id="pop"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="/common.js"></script>
+<script>
+let data, S, category = null, showAll = false, query = '', tab = 'home', timer, sort = '', viewing = null, lastMenu = '';
+const favKey = () => 'favs:' + user.toLowerCase();
+const favs = () => store.get(favKey(), []);
+const catName = i => data.categories.find(c => c.id === i.category_id)?.name || '';
+const heart = i => `<button class="heart ${favs().includes(i.id) ? 'on' : ''}" data-fav="${i.id}" aria-label="Favorite">${favs().includes(i.id) ? '♥' : '♡'}</button>`;
+let cart = store.get('cart', {}), user = store.get('user', '');
+const ordersKey = () => 'orders:' + user.toLowerCase();
+const form = Object.assign({ type: 'pickup', method: '', customer: '', phone: '', address: '', note: '', reference: '' }, store.get('form', {}));
+const money = n => `${Number(n).toLocaleString()} ${esc(S.currency)}`;
+const item = id => data.items.find(i => i.id == id && i.available);
+const count = () => Object.entries(cart).reduce((n, [id, q]) => n + (item(id) ? q : 0), 0);
+const subtotal = () => Object.entries(cart).reduce((n, [id, q]) => n + (item(id)?.price || 0) * q, 0);
+const catIcon = c => c.icon.startsWith('/uploads/') ? `<img src="${esc(c.icon)}" alt="">` : esc(c.icon);
+const picture = (src, fallback) => src ? `<img src="${esc(src)}" alt="">` : esc(fallback);
+const fallbackFor = i => data.categories.find(c => c.id === i.category_id && !c.icon.startsWith('/'))?.icon || '🍽️';
+
+function card(i) {
+  return `<article class="food" data-open="${i.id}">${heart(i)}<div class="photo">${picture(i.image, fallbackFor(i))}</div>
+    <h3>${esc(i.name)}</h3><p class="kind">${esc(catName(i))}</p>
+    <div class="price"><span>${money(i.price)}</span><button class="plus" data-add="${i.id}" aria-label="Add ${esc(i.name)}">+</button></div></article>`;
+}
+
+function section(title, items, scroll) {
+  return `<div class="head"><h2>${esc(title)}</h2>${scroll ? `<button class="link" data-all>${esc(S.view_all)}</button>` : ''}</div>
+    <div class="${scroll ? 'strip' : 'grid'}">${items.map(card).join('') || '<p class="note">Nothing here yet.</p>'}</div>`;
+}
+
+function listing() {
+  let items = data.items.filter(i => i.available);
+  if (sort) items.sort((a, b) => sort === 'low' ? a.price - b.price : b.price - a.price);
+  const q = query.toLowerCase();
+  if (q) return section('Results', items.filter(i => (i.name + ' ' + i.description + ' ' + catName(i)).toLowerCase().includes(q)));
+  if (tab === 'favs') return section('My favorites', items.filter(i => favs().includes(i.id)));
+  if (category) return section(data.categories.find(c => c.id === category)?.name, items.filter(i => i.category_id === category));
+  if (showAll) return section('All food', items);
+  const popular = items.filter(i => i.popular), more = items.filter(i => !i.popular);
+  return section(S.popular_title, popular, true) + (more.length ? section(S.more_title, more, true) : '');
+}
+
+function render() {
+  const all = !category && !showAll && tab === 'home';
+  $('#app').innerHTML = `
+  <div class="top"><button class="avatar" data-profile aria-label="My profile">${esc((user[0] || '?').toUpperCase())}</button>
+    <button class="bell" data-rewards aria-label="Rewards">🔔</button></div>
+  <h1 class="headline">${esc(S.headline)}<br>${esc(S.headline2)} <span>${esc(S.headline_word)}</span></h1>
+  <div class="searchrow"><input class="search" type="search" placeholder="${esc(S.search_placeholder)}" value="${esc(query)}">
+    <button class="filter" data-filter aria-label="Sort by price">⚙</button></div>
+  <div class="cats"><button class="cat ${all ? 'on' : ''}" data-home>All</button>${data.categories.map(c => `<button class="cat ${category === c.id ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</button>`).join('')}</div>
+  <div id="list">${listing()}</div>
+  <nav class="nav">
+    <button class="${tab === 'home' ? 'on' : ''}" data-home aria-label="Home">⌂</button>
+    <button class="${tab === 'favs' ? 'on' : ''}" data-favs aria-label="Favorites">♡</button>
+    <button class="cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button>
+    <button data-profile aria-label="Profile">👤</button>
+  </nav>`;
+  $('.search').oninput = e => { query = e.target.value; $('#list').innerHTML = listing(); };
+}
+
+/* ---- food detail page ---- */
+function openFood(id) {
+  if (!item(id)) return;
+  viewing = { id: +id, qty: 1, tab: 'details', more: false, reviews: null };
+  detail();
+  loadReviews();
+}
+async function loadReviews() {
+  const id = viewing.id;
+  const reviews = await api('/api/reviews?item=' + id).catch(() => []);
+  if (viewing?.id === id) { viewing.reviews = reviews; if (viewing.tab === 'reviews') detail(); }
+}
+function detail() {
+  const i = item(viewing.id), v = viewing;
+  if (!i) return closeFood();
+  const long = i.description.length > 110;
+  const body = v.tab === 'details'
+    ? `<p class="about">${esc(long && !v.more ? i.description.slice(0, 110) + '… ' : i.description + ' ')}${long ? `<button class="link" data-more>${v.more ? 'See less.' : 'See more.'}</button>` : ''}</p>`
+    : `${v.reviews === null ? '<p class="note">Loading…</p>' : v.reviews.map(r => `<div class="review"><b>${esc(r.name)}</b> <span class="stars">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</span><p>${esc(r.body)}</p></div>`).join('') || '<p class="note">No reviews yet.</p>'}
+      <form id="review"><select name="stars" aria-label="Stars">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select>
+      <input name="body" required maxlength="300" placeholder="Write your review"><button class="btn">Send</button></form>`;
+  const scroll = $('.detail')?.scrollTop || 0;
+  $('#detail').innerHTML = `<div class="detail"><div class="page">
+    <div class="dome"><button class="circle" data-back aria-label="Back">‹</button>
+      <span>${heart(i)}<button class="circle cartbtn" data-cart aria-label="Cart">🛒<b class="badge">${count()}</b></button></span></div>
+    <div class="big">${picture(i.image, fallbackFor(i))}</div>
+    <div class="row title"><h2>${esc(i.name)}</h2><b>${money(i.price)}</b></div>
+    <p class="kind">${esc(catName(i))}</p>
+    <div class="pills"><button class="cat ${v.tab === 'details' ? 'on' : ''}" data-tab="details">Details</button>
+      <button class="cat ${v.tab === 'reviews' ? 'on' : ''}" data-tab="reviews">Reviews</button></div>
+    ${body}
+    <div class="buy"><div class="stepper"><button data-q="-1" aria-label="Less">−</button><b>${v.qty}</b><button data-q="1" aria-label="More">+</button></div>
+      <button class="btn" data-addmany>Add to Cart</button></div>
+  </div></div>`;
+  $('.detail').scrollTop = scroll;
+  if ($('#review')) $('#review').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('/api/review', { item: v.id, name: user, stars: +f.stars.value, body: f.body.value, tokens: store.get(ordersKey(), []) });
+      toast('Thank you for your review'); loadReviews();
+    } catch (err) { toast(err.message); }
+  };
+}
+function closeFood() { viewing = null; $('#detail').innerHTML = ''; render(); }
+
+function sheet(html) {
+  $('#layer').innerHTML = `<div class="sheet"><div><div class="row"><span></span><button class="round" data-close aria-label="Close">✕</button></div>${html}</div></div>`;
+}
+function close() { clearInterval(timer); $('#layer').innerHTML = ''; if (viewing) detail(); }
+
+function checkout() {
+  const scroll = $('.sheet>div')?.scrollTop || 0;
+  const lines = Object.entries(cart).filter(([id]) => item(id));
+  if (!lines.length) return sheet('<h2>Your cart is empty</h2><p class="note">Press + on a food to add it.</p>');
+  const methods = Object.entries(S.pay).filter(([, p]) => p.enabled);
+  const pay = S.pay[form.method];
+  const fee = form.type === 'delivery' ? S.delivery_fee : 0;
+  sheet(`<h2>Your order</h2>
+  <div class="panel">${lines.map(([id, q]) => `<div class="row"><span>${esc(item(id).name)}<br><span class="note">${money(item(id).price)}</span></span>
+    <span class="qty"><button data-less="${id}">−</button><b>${q}</b><button data-add="${id}">+</button></span></div>`).join('')}</div>
+  <form id="order">
+    <label>How do you want it?</label>
+    <div class="choices"><button type="button" class="choice ${form.type === 'pickup' ? 'on' : ''}" data-type="pickup">🍽️ Order (pickup)</button>
+      <button type="button" class="choice ${form.type === 'delivery' ? 'on' : ''}" data-type="delivery">🛵 Delivery (+${money(S.delivery_fee)})</button></div>
+    <label>Your name</label><input name="customer" required maxlength="80" value="${esc(form.customer)}">
+    <label>Phone number</label><input name="phone" type="tel" required minlength="9" maxlength="20" placeholder="09…" value="${esc(form.phone)}">
+    ${form.type === 'delivery' ? `<label>Tap the map to mark where you are</label><div id="map"></div>
+      <button type="button" class="btn ghost" data-gps>📍 Use my location</button>
+      <label>Area or landmark</label><input name="address" maxlength="200" value="${esc(form.address)}">` : ''}
+    <label>Note for the chef</label><input name="note" maxlength="300" value="${esc(form.note)}">
+    <label>Payment method</label>
+    <div class="choices">${methods.map(([k, p]) => `<button type="button" class="choice ${form.method === k ? 'on' : ''}" data-pay="${k}">${esc(p.label)}</button>`).join('')}</div>
+    <div class="panel"><div class="row"><span>Food</span><span>${money(subtotal())}</span></div>
+      <div class="row"><span>Delivery</span><span>${money(fee)}</span></div>
+      <div class="row total"><span>Total</span><span>${money(subtotal() + fee)}</span></div></div>
+    ${S.test_mode ? '<p class="panel"><b>🧪 TEST MODE:</b> do not send money. No payment reference is needed.</p>' : pay?.enabled ? (pay.account ? `<div class="panel">Send <b>${money(subtotal() + fee)}</b> with ${esc(pay.label)} to:<br>
+        <b style="font-size:20px">${esc(pay.account)}</b><br>${esc(pay.name)}</div>
+      <label>Transaction reference (from your receipt or SMS)</label><input name="reference" required minlength="6" maxlength="60" value="${esc(form.reference)}">`
+      : `<p class="panel">${esc(pay.label)} is not set up yet. Choose another method.</p>`) : ''}
+    <button class="btn wide" ${pay && (pay.account || S.test_mode) ? '' : 'disabled'}>Send order to the kitchen</button>
+  </form>`);
+  $('.sheet>div').scrollTop = scroll;
+  $('#order').oninput = e => { form[e.target.name] = e.target.value; store.set('form', form); };
+  $('#order').onsubmit = send;
+  if (form.type === 'delivery') showMap();
+}
+
+let marker, map;
+function showMap() {
+  if (!window.L) { $('#map').textContent = 'The map needs internet. Check your connection or press "Use my location".'; return; }
+  map?.remove();
+  const here = form.lat ? [form.lat, form.lng] : [S.map_lat, S.map_lng];
+  map = L.map('map').setView(here, 15);
+  // satellite pictures, with place and road names on top
+  const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  L.tileLayer(esri + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles © Esri, Maxar, Earthstar Geographics' }).addTo(map);
+  L.tileLayer(esri + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 17 }).addTo(map);
+  marker = form.lat ? L.marker(here).addTo(map) : null;
+  map.on('click', e => pin(e.latlng.lat, e.latlng.lng));
+}
+function pin(lat, lng) {
+  Object.assign(form, { lat, lng }); store.set('form', form);
+  if (!map || !window.L) return toast('Location saved');
+  marker ? marker.setLatLng([lat, lng]) : marker = L.marker([lat, lng]).addTo(map);
+  map.setView([lat, lng]);
+}
+
+async function send(e) {
+  e.preventDefault();
+  const button = $('#order .wide'); button.disabled = true;
+  try {
+    const body = { ...form, cart: Object.entries(cart).filter(([id]) => item(id)).map(([id, qty]) => ({ id: +id, qty })) };
+    const { token } = await api('/api/order', body);
+    store.set(ordersKey(), [token, ...store.get(ordersKey(), [])].slice(0, 10));
+    cart = {}; store.set('cart', cart); form.reference = ''; store.set('form', form);
+    render(); profile();
+  } catch (err) { toast(err.message); button.disabled = false; }
+}
+
+function statusText(o) {
+  if (o.status === 'new') return 'Waiting for the chef to accept';
+  if (o.status === 'cooking') {
+    const left = Math.ceil((o.ready_at - o.now) / 60);
+    return left > 0 ? `Cooking: about ${left} min left` : 'Cooking: almost ready';
+  }
+  if (o.status === 'ready') return o.type === 'delivery' ? 'Ready, on the way to you' : 'Ready for pickup';
+  return o.status === 'done' ? 'Completed' : 'Cancelled, please contact us';
+}
+async function profile() {
+  clearInterval(timer);
+  sheet(`<div class="profile"><div class="hello">Hello ${esc(user)} 👋</div>
+    <div class="mine"><h2>My orders</h2><div id="mine"><p class="note">Loading…</p></div></div>
+    <button class="btn alt wide" data-signout>Sign out</button></div>`);
+  const load = async () => {
+    const orders = await Promise.all(store.get(ordersKey(), []).map(t => api('/api/order?token=' + encodeURIComponent(t)).catch(() => null)));
+    const el = $('#mine'); if (!el) return clearInterval(timer);
+    el.innerHTML = orders.filter(Boolean).map(o => `<div class="panel"><div class="row"><b>Order #${o.id}</b><b>${money(o.total)}</b></div>
+      <p><span class="tag ${esc(o.status)}">${statusText(o)}</span></p>
+      <p class="note">${o.lines.map(l => `${l.qty} × ${esc(l.name)}`).join(', ')}</p>
+      <p class="note">${o.paid ? '✅ Payment confirmed' : 'Payment being checked'}</p></div>`).join('') || '<p class="note">No orders yet.</p>';
+  };
+  await load(); clearInterval(timer); if ($('#mine')) timer = setInterval(load, 5000);
+}
+
+function popup(message, buttons) {
+  $('#pop').innerHTML = `<div class="popup"><div role="dialog" aria-modal="true"><h2>${esc(message)}</h2>${buttons}</div></div>`;
+}
+
+function signIn() {
+  if (user || $('.signin')) return;
+  const el = document.createElement('div');
+  el.className = 'signin';
+  el.innerHTML = `<form><div class="brand">${esc(S.brand)}</div><h2 style="margin:24px 0 6px">Sign in</h2>
+    <label for="username">Username</label><input id="username" required maxlength="40" autocomplete="username">
+    <button class="btn wide">Sign in</button></form>`;
+  el.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    const name = $('#username').value.trim();
+    if (!name) return toast('Enter a username');
+    user = name; store.set('user', user);
+    // orders placed before sign in existed move to the first user
+    const old = store.get('orders', []);
+    if (old.length) { store.set(ordersKey(), old); store.set('orders', []); }
+    if (!form.customer) form.customer = user;
+    el.remove(); render();
+  };
+  document.body.append(el);
+}
+
+function signOut() {
+  user = ''; cart = {};
+  Object.assign(form, { customer: '', phone: '', address: '', note: '', reference: '', method: '', lat: null, lng: null });
+  store.set('user', ''); store.set('cart', cart); store.set('form', form);
+  $('#pop').innerHTML = ''; viewing = null; $('#detail').innerHTML = ''; close(); tab = 'home'; category = null; query = ''; render(); signIn();
+}
+
+// the chosen food flies into the cart button
+function fly(button) {
+  const page = button.closest('.detail');
+  const photo = page ? page.querySelector('.big') : button.closest('.food')?.querySelector('.photo');
+  const target = () => $(page ? '.detail .cartbtn' : '.nav .cartbtn');
+  if (!photo || !target()) return;
+  const a = photo.getBoundingClientRect(), b = target().getBoundingClientRect();
+  const size = Math.min(a.width, 110), ghost = document.createElement('div');
+  ghost.className = 'fly'; ghost.innerHTML = photo.innerHTML;
+  Object.assign(ghost.style, { left: a.left + (a.width - size) / 2 + 'px', top: a.top + (a.height - size) / 2 + 'px', width: size + 'px', height: size + 'px' });
+  document.body.append(ghost);
+  const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
+  ghost.animate([{ transform: 'none' }, { transform: `translate(${dx * .5}px,${dy * .5 - 90}px) scale(.8)`, offset: .5 },
+    { transform: `translate(${dx}px,${dy}px) scale(.15)`, opacity: .5 }], { duration: 750, easing: 'ease-in' })
+    .onfinish = () => { ghost.remove(); const c = target(); if (c) { c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); } };
+}
+const badges = () => document.querySelectorAll('.badge').forEach(b => b.textContent = count());
+
+function hideSplash() {
+  const el = $('#splash'); if (!el || el.dataset.hiding) return;
+  el.dataset.hiding = 1; el.classList.add('gone'); setTimeout(() => el.remove(), 500);
+}
+const splashImage = $('#splash img');
+const startSplash = () => setTimeout(hideSplash, 3000);
+splashImage.complete ? startSplash() : splashImage.addEventListener('load', startSplash);
+splashImage.addEventListener('error', hideSplash);
+$('#splash').addEventListener('click', hideSplash);
+setTimeout(hideSplash, 8000);
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button');
+  if (!t) { const card = e.target.closest('[data-open]'); if (card) openFood(card.dataset.open); return; }
+  t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop');
+  const d = t.dataset, inCart = !!t.closest('.sheet');
+  if ('add' in d || 'less' in d) {
+    const id = d.add ?? d.less;
+    cart[id] = Math.min(50, (cart[id] || 0) + ('add' in d ? 1 : -1));
+    if (cart[id] < 1) delete cart[id];
+    store.set('cart', cart); badges();
+    inCart ? checkout() : fly(t);
+  } else if ('cart' in d) checkout();
+  else if ('back' in d) closeFood();
+  else if ('fav' in d) {
+    const id = +d.fav, list = favs();
+    store.set(favKey(), list.includes(id) ? list.filter(x => x !== id) : [...list, id]);
+    viewing ? detail() : $('#list').innerHTML = listing();
+  }
+  else if ('q' in d) { viewing.qty = Math.max(1, Math.min(50, viewing.qty + +d.q)); detail(); }
+  else if ('tab' in d) { viewing.tab = d.tab; detail(); }
+  else if ('more' in d) { viewing.more = !viewing.more; detail(); }
+  else if ('addmany' in d) {
+    cart[viewing.id] = Math.min(50, (cart[viewing.id] || 0) + viewing.qty);
+    store.set('cart', cart); badges(); fly(t);
+  }
+  else if ('filter' in d) popup('Sort by price', '<div class="choices"><button class="btn ghost" data-sort="low">Low to high</button><button class="btn ghost" data-sort="high">High to low</button></div>');
+  else if ('sort' in d) { sort = d.sort; $('#pop').innerHTML = ''; $('#list').innerHTML = listing(); }
+  else if ('close' in d) close();
+  else if ('profile' in d) profile();
+  else if ('signout' in d) popup('Are you sure you want to sign out?', '<div class="choices"><button class="btn ghost" data-no>No</button><button class="btn" data-yes>Yes, sign out</button></div>');
+  else if ('yes' in d) signOut();
+  else if ('no' in d) $('#pop').innerHTML = '';
+  else if ('type' in d) { form.type = d.type; store.set('form', form); checkout(); }
+  else if ('pay' in d) { form.method = d.pay; store.set('form', form); checkout(); }
+  else if ('gps' in d) {
+    if (!navigator.geolocation || !isSecureContext) return toast('Location needs a secure (https) site. Tap the map instead.');
+    navigator.geolocation.getCurrentPosition(p => pin(p.coords.latitude, p.coords.longitude), () => toast('Could not get your location. Tap the map instead.'));
+  }
+  else if ('rewards' in d) popup(S.rewards_popup, '<button class="btn" data-no>OK</button>');
+  else if ('home' in d || 'favs' in d) { tab = 'home' in d ? 'home' : 'favs'; category = null; showAll = false; query = ''; sort = ''; render(); scrollTo(0, 0); }
+  else if ('cat' in d) { category = category === +d.cat ? null : +d.cat; tab = 'home'; showAll = false; query = ''; const x = $('.cats').scrollLeft; render(); $('.cats').scrollLeft = x; }
+  else if ('all' in d) { showAll = true; category = null; query = ''; render(); }
+});
+
+async function loadMenu() {
+  data = await api('/api/menu'); S = data.settings; theme(S); document.title = S.brand;
+  const now = JSON.stringify(data);  // redraw only when the menu really changed
+  if (now !== lastMenu && !$('.sheet') && document.activeElement?.type !== 'search') { render(); lastMenu = now; }
+  signIn();
+}
+loadMenu().catch(e => { hideSplash(); toast(e.message); });
+setInterval(loadMenu, 30000);
+</script>
+</body>
+</html>

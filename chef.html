@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kitchen</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<main class="wide-page">
+  <div class="top"><h1>👨‍🍳 Kitchen orders</h1><div class="btns"><button class="btn ghost" id="sound">🔔 Turn sound on</button><button class="btn ghost" id="out">Log out</button></div></div>
+  <p class="note" id="state">Loading…</p>
+  <div class="cards" id="orders"></div>
+</main>
+<script src="/common.js"></script>
+<script>
+login('chef', token => {
+  let seen = null, audio, last = '';
+  const typed = {};
+  $('#out').onclick = () => logout('chef');
+  $('#sound').onclick = () => { audio = new AudioContext(); beep(); $('#sound').textContent = '🔔 Sound is on'; };
+  function beep() {
+    if (!audio) return;
+    const o = audio.createOscillator(); o.connect(audio.destination);
+    o.frequency.value = 880; o.start(); o.stop(audio.currentTime + .35);
+  }
+  function card(o) {
+    const left = o.status === 'cooking' ? Math.ceil((o.ready_at - o.now) / 60) : null;
+    return `<article class="panel"><div class="row"><b>Order #${o.id}</b><span class="tag ${esc(o.status)}">${esc(o.status)}</span></div>
+      <p class="note">${new Date(o.created * 1000).toLocaleTimeString()} · ${o.type === 'delivery' ? '🛵 Delivery' : '🍽️ Pickup'}</p>
+      ${o.lines.map(l => `<p style="font-size:18px"><b>${l.qty} ×</b> ${esc(l.name)}</p>`).join('')}
+      ${o.note ? `<p class="panel">📝 ${esc(o.note)}</p>` : ''}
+      <p class="note">${esc(o.customer)} · <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></p>
+      ${o.type === 'delivery' ? `<p class="note">${esc(o.address)} <a href="${mapLink(o)}" target="_blank" rel="noopener">Open map</a></p>` : ''}
+      <p><span class="tag ${o.paid ? 'paid' : 'new'}">${o.paid ? 'Payment confirmed' : 'Payment not yet confirmed'}</span></p>
+      ${left !== null ? `<p><b>${left > 0 ? left + ' min left' : 'Time is up'}</b> (estimate ${o.minutes} min)</p>` : ''}
+      ${['new', 'cooking'].includes(o.status) ? `<label>Cooking time (minutes)</label>
+        <div class="btns">${[10, 15, 20, 30, 45].map(m => `<button class="btn ghost" data-min="${m}" data-id="${o.id}">${m}</button>`).join('')}</div>
+        <input type="number" min="1" max="600" id="m${o.id}" value="${esc(typed[o.id] ?? o.minutes ?? '')}" placeholder="Minutes">` : ''}
+      <div class="btns">
+        ${['new', 'cooking'].includes(o.status) ? `<button class="btn" data-act="cook" data-id="${o.id}">${o.status === 'new' ? 'Start cooking' : 'Update time'}</button>` : ''}
+        ${o.status === 'cooking' ? `<button class="btn alt" data-act="ready" data-id="${o.id}">Food is ready</button>` : ''}
+        ${o.status === 'ready' ? `<button class="btn alt" data-act="done" data-id="${o.id}">${o.type === 'delivery' ? 'Delivered' : 'Picked up'}</button>` : ''}
+        <button class="btn ghost" data-act="cancelled" data-id="${o.id}">Cancel</button>
+      </div></article>`;
+  }
+  async function load(force) {
+    try {
+      const all = await api('/api/orders', null, token);
+      const active = all.filter(o => !['done', 'cancelled'].includes(o.status)).reverse();
+      const newest = Math.max(0, ...all.map(o => o.id));
+      if (seen !== null && newest > seen) { beep(); toast('New order!'); }
+      seen = newest;
+      $('#state').textContent = `${active.length} active order${active.length === 1 ? '' : 's'} · updates every 5 seconds`;
+      const html = active.map(card).join('') || '<p>No orders waiting.</p>';
+      // don't redraw while the chef is typing a time
+      if (html !== last && (force || document.activeElement?.type !== 'number')) { $('#orders').innerHTML = html; last = html; }
+    } catch (err) {
+      if (err.status === 401) return logout('chef');
+      $('#state').textContent = '⚠️ Connection lost. Retrying…';
+    }
+  }
+  $('#orders').oninput = e => { typed[e.target.id.slice(1)] = e.target.value; };
+  $('#orders').onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const id = +b.dataset.id;
+    if (b.dataset.min) { $('#m' + id).value = typed[id] = b.dataset.min; return; }
+    if (b.dataset.act === 'cancelled' && !confirm(`Cancel order #${id}?`)) return;
+    try {
+      await api('/api/order/update', { id, action: b.dataset.act, minutes: $('#m' + id)?.value }, token);
+      delete typed[id]; load(true);
+    } catch (err) { toast(b.dataset.act === 'cook' ? 'Enter the cooking time in minutes' : err.message); }
+  };
+  load(); setInterval(load, 5000);
+});
+</script>
+</body>
+</html>
